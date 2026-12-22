@@ -38,6 +38,10 @@ void WindowedMinTS24::Update(
     uint64_t timestamp,
     const uint64_t windowLengthTime)
 {
+    // Zero is reserved for "no samples"
+    if (value == 0)
+        value = 1;
+
     const Sample sample(value, timestamp);
 
     // On the first sample, new best sample, or if window length has expired:
@@ -93,8 +97,22 @@ void WindowedMinTS24::Update(
 //------------------------------------------------------------------------------
 // TimeSynchronizer
 
+void TimeSynchronizer::Reset()
+{
+    // RemoteTimeDeltaUsec is kept for readers that just saw Synchronized = true
+    Synchronized = false;
+    MinimumOneWayDelayUsec = kDefaultOWDUsec;
+    WindowedMinTS24Deltas.Reset();
+    LastFC_MinDeltaTS24 = 0;
+    GotPeerUpdate = false;
+}
+
 void TimeSynchronizer::OnPeerMinDeltaTS24(Counter24 minDeltaTS24)
 {
+    // The peer has not received any of our datagrams yet
+    if (minDeltaTS24 == 0)
+        return;
+
     LastFC_MinDeltaTS24 = minDeltaTS24;
     GotPeerUpdate = true;
 

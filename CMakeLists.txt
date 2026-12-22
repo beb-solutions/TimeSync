@@ -27,3 +27,6 @@ install(TARGETS timesync
 include_directories(inc)
 add_executable(tests tests/tests.cpp)
 target_link_libraries(tests timesync)
+
+enable_testing()
+add_test(NAME tests COMMAND tests)

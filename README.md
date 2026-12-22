@@ -40,11 +40,11 @@ https://github.com/catid/siamese/blob/master/SiameseTools.cpp#L52
 (2) (Highly Recommended) UDP/IP sockets.  You can use TCP (or other reliable-in-order sockets) for time synchronization but the quality will be much lower than with UDP due to the extra delays.  I recommend the portable Asio library that is actually stand-alone (boost not required).  To use it without boost you'll need something like this:
 https://github.com/catid/mau/blob/master/thirdparty/IncludeAsio.h
 
-(3) Include TimeSync.cpp into your project and ``#include "TimeSync.h"``.  Create a `TimeSynchronizer` object in your netcode on both the client/server code.
+(3) Include TimeSync.cpp into your project and ``#include "TimeSync.h"``.  Create a `TimeSynchronizer` object in your netcode on both the client/server code.  If several threads use it, protect it with a mutex (see `TimeSync.h` for details).
 
 (4) Just before sending each UDP datagram, get the current time in microseconds `nowUsec` and call ``TimeSynchronizer::LocalTimeToDatagramTS24(nowUsec)`` to get the 24-bit (3 byte) value to attach to each outgoing UDP datagram.
 
-(5) Periodically, each peer must call ``TimeSynchronizer::GetMinDeltaTS24()`` and send the 24-bit (3 byte) value to the remote peer.  I recommend sending this value once every 2 seconds using your reliable transport's "unordered reliable" mode if it supports that, because it is fine if they arrive out of order.  Ideally, sending the value once every 500 milliseconds for the first 20 seconds or so.  When receiving a ``MinDeltaTS24`` value, it should be passed to ``TimeSynchronizer::OnPeerMinDeltaTS24()``.  After this call, ``IsSynchronized()`` will start to return `true`.
+(5) Periodically, each peer must call ``TimeSynchronizer::GetMinDeltaTS24()`` and send the 24-bit (3 byte) value to the remote peer.  I recommend sending this value once every 2 seconds using your reliable transport's "unordered reliable" mode if it supports that, because it is fine if they arrive out of order.  A value of 0 means that nothing has been received from the peer yet, and `OnPeerMinDeltaTS24()` ignores it.  Ideally, sending the value once every 500 milliseconds for the first 20 seconds or so.  When receiving a ``MinDeltaTS24`` value, it should be passed to ``TimeSynchronizer::OnPeerMinDeltaTS24()``.  After this call, ``IsSynchronized()`` will start to return `true`.  `IsSynchronized()` stays `true` if the peer goes silent.  Call `TimeSynchronizer::Reset()` when the connection is lost or the peer restarts.
 
 (6) When a UDP datagram arrives, get the current time in microseconds and call ``TimeSynchronizer::OnAuthenticatedDatagramTimestamp(Counter24 remoteSendTS24, uint64_t localRecvUsec)`` with the 24-bit (3 byte) timestamp attached the datagram.
 

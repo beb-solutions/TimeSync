@@ -219,10 +219,13 @@ public:
         {
         }
 
-        /// Check if a timeout expired
-        inline bool TimeoutExpired(uint64_t now, uint64_t timeout)
+        /// Check if a timeout expired.
+        /// Receive times may be processed slightly out of order, so `now` can be
+        /// older than this sample.  Only the distance between them matters
+        inline bool TimeoutExpired(uint64_t now, uint64_t timeout) const
         {
-            return (uint64_t)(now - Timestamp) > timeout;
+            const uint64_t age = (now >= Timestamp) ? (now - Timestamp) : (Timestamp - now);
+            return age > timeout;
         }
     };
 
@@ -235,9 +238,10 @@ public:
 
 
     /// Are there any samples?
+    /// Update() stores a value of 0 as 1, so 0 always means "no samples"
     inline bool IsValid() const
     {
-        return Samples[0].Value != 0; ///< ish
+        return Samples[0].Value != 0;
     }
 
     /// Get smallest sample
@@ -263,9 +267,27 @@ public:
 //------------------------------------------------------------------------------
 // TimeSynchronizer
 
+/**
+    Applications allocate this object, but the shared library accesses it.
+    Adding, removing or reordering members breaks applications that were built
+    with an older header.
+
+    The caller must serialize OnPeerMinDeltaTS24(),
+    OnAuthenticatedDatagramTimestamp(), GetMinDeltaTS24() and Reset().
+    The other methods may be called from any thread.
+*/
 class TimeSynchronizer
 {
 public:
+    /**
+        Reset()
+
+        Forget all measurements, e.g. when the peer restarted or was silent for
+        too long.  IsSynchronized() returns false until both directions have been
+        measured again.
+    */
+    void Reset();
+
     /**
         OnPeerMinDeltaTS24()
 
@@ -275,6 +297,7 @@ public:
         as a keep-alive for example.
 
         minDeltaTS24: Provide the low 24 bits of the peer's delta value.
+        Zero means that the peer has no measurement yet, and is ignored.
     */
     void OnPeerMinDeltaTS24(Counter24 minDeltaTS24);
 
@@ -303,7 +326,9 @@ public:
         uint64_t localRecvUsec);
 
 
-    /// Get the minimum TS24 (receipt - send) delta seen in the past interval
+    /// Get the minimum TS24 (receipt - send) delta seen in the past interval.
+    /// Returns 0 if no datagram has been received yet.  A measured delta of
+    /// exactly 0 is reported as 1 (8 usec) to keep the two cases distinct
     inline Counter24 GetMinDeltaTS24() const
     {
         return WindowedMinTS24Deltas.GetBest();
@@ -395,3 +420,6 @@ protected:
     /// Recalculate MinimumOneWayDelayUsec and RemoteTimeDeltaUsec
     void Recalculate();
 };
+
+static_assert(sizeof(void*) != 8 || sizeof(TimeSynchronizer) == 72,
+    "Size change breaks applications built with an older header");
