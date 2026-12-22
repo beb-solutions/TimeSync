@@ -32,6 +32,7 @@
 #include "Counter.h"
 
 #include <atomic>
+#include <mutex>
 
 /**
     Time Synchronization Protocol
@@ -219,10 +220,13 @@ public:
         {
         }
 
-        /// Check if a timeout expired
-        inline bool TimeoutExpired(uint64_t now, uint64_t timeout)
+        /// Check if a timeout expired.
+        /// Receive times may be processed slightly out of order, so `now` can be
+        /// older than this sample.  Only the distance between them matters
+        inline bool TimeoutExpired(uint64_t now, uint64_t timeout) const
         {
-            return (uint64_t)(now - Timestamp) > timeout;
+            const uint64_t age = (now >= Timestamp) ? (now - Timestamp) : (Timestamp - now);
+            return age > timeout;
         }
     };
 
@@ -233,11 +237,14 @@ public:
     /// Sorted samples from smallest to largest
     Sample Samples[kSampleCount];
 
+    /// Set once there is a sample.  Zero is a valid sample value
+    bool HasSamples = false;
+
 
     /// Are there any samples?
     inline bool IsValid() const
     {
-        return Samples[0].Value != 0; ///< ish
+        return HasSamples;
     }
 
     /// Get smallest sample
@@ -246,10 +253,18 @@ public:
         return Samples[0].Value;
     }
 
-    /// Reset samples
-    inline void Reset(const Sample sample = Sample())
+    /// Remove all samples
+    inline void Reset()
+    {
+        Samples[0] = Samples[1] = Samples[2] = Sample();
+        HasSamples = false;
+    }
+
+    /// Restart the window from one sample
+    inline void Reset(const Sample& sample)
     {
         Samples[0] = Samples[1] = Samples[2] = sample;
+        HasSamples = true;
     }
 
     /// Update minimum with new value
@@ -263,9 +278,19 @@ public:
 //------------------------------------------------------------------------------
 // TimeSynchronizer
 
+/// All methods may be called from different threads
 class TimeSynchronizer
 {
 public:
+    /**
+        Reset()
+
+        Forget all measurements, e.g. when the peer restarted or was silent for
+        too long.  IsSynchronized() returns false until both directions have been
+        measured again.
+    */
+    void Reset();
+
     /**
         OnPeerMinDeltaTS24()
 
@@ -275,6 +300,7 @@ public:
         as a keep-alive for example.
 
         minDeltaTS24: Provide the low 24 bits of the peer's delta value.
+        Zero means that the peer has no measurement yet, and is ignored.
     */
     void OnPeerMinDeltaTS24(Counter24 minDeltaTS24);
 
@@ -303,10 +329,12 @@ public:
         uint64_t localRecvUsec);
 
 
-    /// Get the minimum TS24 (receipt - send) delta seen in the past interval
+    /// Get the minimum TS24 (receipt - send) delta seen in the past interval.
+    /// Returns 0 if no datagram has been received yet.  A measured delta of
+    /// exactly 0 is reported as 1 (8 usec) to keep the two cases distinct
     inline Counter24 GetMinDeltaTS24() const
     {
-        return WindowedMinTS24Deltas.GetBest();
+        return MinDeltaTS24.load();
     }
 
     /// Is time synchronized?
@@ -372,6 +400,9 @@ public:
     }
 
 protected:
+    /// Protects the members that are not atomic, and serializes updates
+    std::mutex Lock;
+
     /// Synchronized?
     std::atomic<bool> Synchronized = ATOMIC_VAR_INIT(false);
 
@@ -380,6 +411,9 @@ protected:
 
     /// Calculated minimum OWD
     std::atomic<uint32_t> MinimumOneWayDelayUsec = ATOMIC_VAR_INIT(kDefaultOWDUsec); ///< in usec
+
+    /// Value for GetMinDeltaTS24()
+    std::atomic<uint32_t> MinDeltaTS24 = ATOMIC_VAR_INIT(0); ///< in Timestamp24 units
 
     /// Windowed minimum value for received packet timestamp deltas
     /// Keep track of the smallest (receipt - send) time delta seen so far
@@ -392,6 +426,7 @@ protected:
     bool GotPeerUpdate = false;
 
 
-    /// Recalculate MinimumOneWayDelayUsec and RemoteTimeDeltaUsec
+    /// Recalculate MinimumOneWayDelayUsec and RemoteTimeDeltaUsec.
+    /// Lock must be held
     void Recalculate();
 };

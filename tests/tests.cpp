@@ -30,6 +30,7 @@
 #include <TimeSync/TimeSync.h>
 
 #include <iostream>
+#include <thread>
 using namespace std;
 
 
@@ -91,10 +92,10 @@ public:
 // Tools
 
 static bool is_near(
-    unsigned x, // Input value x
-    unsigned y, // Input value y
-    unsigned limit, // Max difference
-    unsigned& deltaOut) // Output parameter: Delta between them
+    uint64_t x, // Input value x
+    uint64_t y, // Input value y
+    uint64_t limit, // Max difference
+    uint64_t& deltaOut) // Output parameter: Delta between them
 {
     deltaOut = (x > y) ? (x - y) : (y - x);
     return deltaOut <= limit;
@@ -341,7 +342,7 @@ bool test_simple(uint64_t clock_delta_a, uint64_t clock_delta_b, unsigned owdUse
     uint64_t timestamp_at_a = a.ConvertToLocal(timestamp_from_b);
     uint64_t timestamp_at_b = b.ConvertToLocal(timestamp_from_a);
 
-    unsigned delta0 = 0xffffffff, delta1 = 0xffffffff;
+    uint64_t delta0 = 0, delta1 = 0;
 
     // Error is bounded by the OWD estimate
     const unsigned min_owd_a = a.GetMinimumOneWayDelay();
@@ -574,8 +575,8 @@ static bool test_two_rounds(const uint64_t clock_delta, unsigned owdUsec)
     min_owd_a = sync_a.GetMinimumOneWayDelayUsec();
     min_owd_b = sync_b.GetMinimumOneWayDelayUsec();
 
-    unsigned delta_a = 0;
-    unsigned delta_b = 0;
+    uint64_t delta_a = 0;
+    uint64_t delta_b = 0;
 
     if (!is_near(min_owd_a, owdUsec, kTime23ErrorBound, delta_a) ||
         !is_near(min_owd_b, owdUsec, kTime23ErrorBound, delta_b))
@@ -758,6 +759,186 @@ bool TestWindowedMinTS24()
 
 
 //------------------------------------------------------------------------------
+// Test: Regressions
+
+#define TIMESYNC_CHECK(cond) \
+    if (!(cond)) { \
+        cout << "Failed at line " << __LINE__ << ": " #cond << endl; \
+        TIMESYNC_DEBUG_BREAK(); \
+        return false; \
+    }
+
+// A minimum of exactly zero is a valid sample and must be kept
+bool TestZeroMinimum()
+{
+    cout << "TestZeroMinimum...";
+
+    WindowedMinTS24 window;
+    TIMESYNC_CHECK(!window.IsValid());
+
+    window.Update(100, 1, 1000);
+    window.Update(0, 2, 1000);
+    TIMESYNC_CHECK(window.IsValid());
+    window.Update(50, 3, 1000);
+    TIMESYNC_CHECK(window.GetBest() == 0);
+
+    window.Reset();
+    TIMESYNC_CHECK(!window.IsValid());
+
+    cout << "Success!" << endl;
+    return true;
+}
+
+// Peers sharing one clock with OWD below the 8 usec resolution have a delta of 0
+bool TestSameClock()
+{
+    cout << "TestSameClock...";
+
+    TimeSynchronizer a, b;
+    uint64_t nowUsec = 1000000000;
+
+    for (unsigned i = 0; i < 10; ++i)
+    {
+        nowUsec += 8000;
+        const Counter24 ts = TimeSynchronizer::LocalTimeToDatagramTS24(nowUsec);
+        a.OnAuthenticatedDatagramTimestamp(ts, nowUsec + 3);
+        b.OnAuthenticatedDatagramTimestamp(ts, nowUsec + 3);
+        a.OnPeerMinDeltaTS24(b.GetMinDeltaTS24());
+        b.OnPeerMinDeltaTS24(a.GetMinDeltaTS24());
+    }
+
+    TIMESYNC_CHECK(a.IsSynchronized() && b.IsSynchronized());
+    TIMESYNC_CHECK(a.GetMinimumOneWayDelayUsec() <= kTime23ErrorBound);
+
+    uint64_t delta = 0;
+    const uint64_t t = b.FromLocalTime23(nowUsec, a.ToRemoteTime23(nowUsec));
+    TIMESYNC_CHECK(is_near(t, nowUsec, kTime23ErrorBound, delta));
+
+    cout << "Success!" << endl;
+    return true;
+}
+
+// A peer that has not received any datagram yet has no MinDeltaTS24 to offer
+bool TestPrematurePeerDelta()
+{
+    cout << "TestPrematurePeerDelta...";
+
+    static const uint64_t kClockDelta = 5000000; // B is 5 seconds ahead of A
+    static const unsigned kOWD = 10000;
+
+    TimeSynchronizer a, b;
+    uint64_t nowUsec = 1000000000;
+
+    // A -> B, before A has received anything
+    Counter24 ts = TimeSynchronizer::LocalTimeToDatagramTS24(nowUsec);
+    Counter24 minDelta = a.GetMinDeltaTS24();
+    nowUsec += kOWD;
+    b.OnAuthenticatedDatagramTimestamp(ts, nowUsec + kClockDelta);
+    b.OnPeerMinDeltaTS24(minDelta);
+    TIMESYNC_CHECK(!b.IsSynchronized());
+
+    // B -> A
+    ts = TimeSynchronizer::LocalTimeToDatagramTS24(nowUsec + kClockDelta);
+    minDelta = b.GetMinDeltaTS24();
+    nowUsec += kOWD;
+    a.OnAuthenticatedDatagramTimestamp(ts, nowUsec);
+    a.OnPeerMinDeltaTS24(minDelta);
+    TIMESYNC_CHECK(a.IsSynchronized());
+
+    // A -> B, now with a real value
+    b.OnPeerMinDeltaTS24(a.GetMinDeltaTS24());
+    TIMESYNC_CHECK(b.IsSynchronized());
+
+    uint64_t delta = 0;
+    TIMESYNC_CHECK(is_near(b.GetMinimumOneWayDelayUsec(), kOWD, kTime23ErrorBound, delta));
+    const uint64_t t = a.FromLocalTime23(nowUsec, b.ToRemoteTime23(nowUsec + kClockDelta));
+    TIMESYNC_CHECK(is_near(t, nowUsec, kTime23ErrorBound, delta));
+
+    cout << "Success!" << endl;
+    return true;
+}
+
+// Reset must require new measurements in both directions
+bool TestReset()
+{
+    cout << "TestReset...";
+
+    TimeSynchronizer sync;
+    sync.OnAuthenticatedDatagramTimestamp(1000, 1000000);
+    sync.OnPeerMinDeltaTS24(5);
+    TIMESYNC_CHECK(sync.IsSynchronized());
+
+    sync.Reset();
+    TIMESYNC_CHECK(!sync.IsSynchronized());
+    TIMESYNC_CHECK(sync.GetMinDeltaTS24() == 0);
+    TIMESYNC_CHECK(sync.GetMinimumOneWayDelayUsec() == kDefaultOWDUsec);
+
+    TIMESYNC_CHECK(sync.OnAuthenticatedDatagramTimestamp(1000, 1000000) == 0);
+    TIMESYNC_CHECK(!sync.IsSynchronized());
+    sync.OnPeerMinDeltaTS24(5);
+    TIMESYNC_CHECK(sync.IsSynchronized());
+
+    cout << "Success!" << endl;
+    return true;
+}
+
+// Receive times may be processed slightly out of order
+bool TestReorderedReceiveTime()
+{
+    cout << "TestReorderedReceiveTime...";
+
+    static const uint64_t kWindow = 10000000;
+
+    WindowedMinTS24 window;
+    window.Update(1000, 1000000, kWindow);
+    window.Update(3000, 3600001, kWindow); // Over 1/4 window: Replaces 2nd and 3rd best
+    window.Update(9000, 3600000, kWindow); // 1 usec older than the previous sample
+    TIMESYNC_CHECK(window.GetBest() == 1000);
+
+    // If the clock was set back by more than a window, old samples are useless
+    window.Update(5000, 50000000, kWindow);
+    TIMESYNC_CHECK(window.GetBest() == 5000);
+    window.Update(6000, 1000000, kWindow);
+    TIMESYNC_CHECK(window.GetBest() == 6000);
+
+    cout << "Success!" << endl;
+    return true;
+}
+
+// Run under ThreadSanitizer to be meaningful
+bool TestThreads()
+{
+    cout << "TestThreads...";
+
+    static const unsigned kIterations = 20000;
+
+    TimeSynchronizer sync;
+    std::thread receiver([&]() {
+        for (unsigned i = 1; i <= kIterations; ++i) {
+            sync.OnAuthenticatedDatagramTimestamp(i, 1000000 + i * 9);
+        }
+    });
+    std::thread control([&]() {
+        for (unsigned i = 1; i <= kIterations; ++i) {
+            sync.OnPeerMinDeltaTS24(i);
+        }
+    });
+
+    unsigned sum = 0;
+    for (unsigned i = 0; i < kIterations; ++i) {
+        sum += sync.GetMinDeltaTS24().ToUnsigned() + sync.ToRemoteTime23(i);
+    }
+
+    receiver.join();
+    control.join();
+    TIMESYNC_CHECK(sync.IsSynchronized());
+
+    cout << "Success!" << (sum == 1 ? " " : "") << endl;
+    return true;
+}
+
+
+//------------------------------------------------------------------------------
 // Entrypoint
 
 int main()
@@ -774,6 +955,24 @@ int main()
         result = TIMESYNC_RET_FAIL;
     }
     if (!TestWindowedMinTS24()) {
+        result = TIMESYNC_RET_FAIL;
+    }
+    if (!TestZeroMinimum()) {
+        result = TIMESYNC_RET_FAIL;
+    }
+    if (!TestSameClock()) {
+        result = TIMESYNC_RET_FAIL;
+    }
+    if (!TestPrematurePeerDelta()) {
+        result = TIMESYNC_RET_FAIL;
+    }
+    if (!TestReset()) {
+        result = TIMESYNC_RET_FAIL;
+    }
+    if (!TestReorderedReceiveTime()) {
+        result = TIMESYNC_RET_FAIL;
+    }
+    if (!TestThreads()) {
         result = TIMESYNC_RET_FAIL;
     }
 
