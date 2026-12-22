@@ -30,7 +30,6 @@
 #include <TimeSync/TimeSync.h>
 
 #include <iostream>
-#include <thread>
 using namespace std;
 
 
@@ -768,7 +767,7 @@ bool TestWindowedMinTS24()
         return false; \
     }
 
-// A minimum of exactly zero is a valid sample and must be kept
+// A minimum of exactly zero is a valid sample.  It must be kept, stored as 1
 bool TestZeroMinimum()
 {
     cout << "TestZeroMinimum...";
@@ -780,7 +779,7 @@ bool TestZeroMinimum()
     window.Update(0, 2, 1000);
     TIMESYNC_CHECK(window.IsValid());
     window.Update(50, 3, 1000);
-    TIMESYNC_CHECK(window.GetBest() == 0);
+    TIMESYNC_CHECK(window.GetBest() == 1);
 
     window.Reset();
     TIMESYNC_CHECK(!window.IsValid());
@@ -905,38 +904,6 @@ bool TestReorderedReceiveTime()
     return true;
 }
 
-// Run under ThreadSanitizer to be meaningful
-bool TestThreads()
-{
-    cout << "TestThreads...";
-
-    static const unsigned kIterations = 20000;
-
-    TimeSynchronizer sync;
-    std::thread receiver([&]() {
-        for (unsigned i = 1; i <= kIterations; ++i) {
-            sync.OnAuthenticatedDatagramTimestamp(i, 1000000 + i * 9);
-        }
-    });
-    std::thread control([&]() {
-        for (unsigned i = 1; i <= kIterations; ++i) {
-            sync.OnPeerMinDeltaTS24(i);
-        }
-    });
-
-    unsigned sum = 0;
-    for (unsigned i = 0; i < kIterations; ++i) {
-        sum += sync.GetMinDeltaTS24().ToUnsigned() + sync.ToRemoteTime23(i);
-    }
-
-    receiver.join();
-    control.join();
-    TIMESYNC_CHECK(sync.IsSynchronized());
-
-    cout << "Success!" << (sum == 1 ? " " : "") << endl;
-    return true;
-}
-
 
 //------------------------------------------------------------------------------
 // Entrypoint
@@ -970,9 +937,6 @@ int main()
         result = TIMESYNC_RET_FAIL;
     }
     if (!TestReorderedReceiveTime()) {
-        result = TIMESYNC_RET_FAIL;
-    }
-    if (!TestThreads()) {
         result = TIMESYNC_RET_FAIL;
     }
 

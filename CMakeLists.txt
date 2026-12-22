@@ -26,8 +26,7 @@ install(TARGETS timesync
 
 include_directories(inc)
 add_executable(tests tests/tests.cpp)
-find_package(Threads REQUIRED)
-target_link_libraries(tests timesync Threads::Threads)
+target_link_libraries(tests timesync)
 
 enable_testing()
 add_test(NAME tests COMMAND tests)

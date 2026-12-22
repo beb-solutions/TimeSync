@@ -38,6 +38,10 @@ void WindowedMinTS24::Update(
     uint64_t timestamp,
     const uint64_t windowLengthTime)
 {
+    // Zero is reserved for "no samples"
+    if (value == 0)
+        value = 1;
+
     const Sample sample(value, timestamp);
 
     // On the first sample, new best sample, or if window length has expired:
@@ -95,12 +99,9 @@ void WindowedMinTS24::Update(
 
 void TimeSynchronizer::Reset()
 {
-    std::lock_guard<std::mutex> locker(Lock);
-
     // RemoteTimeDeltaUsec is kept for readers that just saw Synchronized = true
     Synchronized = false;
     MinimumOneWayDelayUsec = kDefaultOWDUsec;
-    MinDeltaTS24 = 0;
     WindowedMinTS24Deltas.Reset();
     LastFC_MinDeltaTS24 = 0;
     GotPeerUpdate = false;
@@ -111,8 +112,6 @@ void TimeSynchronizer::OnPeerMinDeltaTS24(Counter24 minDeltaTS24)
     // The peer has not received any of our datagrams yet
     if (minDeltaTS24 == 0)
         return;
-
-    std::lock_guard<std::mutex> locker(Lock);
 
     LastFC_MinDeltaTS24 = minDeltaTS24;
     GotPeerUpdate = true;
@@ -129,13 +128,7 @@ unsigned TimeSynchronizer::OnAuthenticatedDatagramTimestamp(
     // OWD_i + ClockDelta(L-R)_i = Local Receive Time - Remote Send Time
     const Counter24 deltaTS24 = localTS24 - remoteSendTS24;
 
-    std::lock_guard<std::mutex> locker(Lock);
-
     WindowedMinTS24Deltas.Update(deltaTS24, localRecvUsec, kDriftWindowUsec);
-
-    // Zero is reserved for "no measurement"
-    const Counter24 minDeltaTS24 = WindowedMinTS24Deltas.GetBest();
-    MinDeltaTS24 = (minDeltaTS24 == 0) ? 1 : minDeltaTS24.ToUnsigned();
 
     Recalculate();
 
@@ -153,6 +146,7 @@ unsigned TimeSynchronizer::OnAuthenticatedDatagramTimestamp(
 
         // While the OWD is an estimate, the relative delay between that
         // smallest packet pair and the current datagram is actually precise:
+        const Counter24 minDeltaTS24 = GetMinDeltaTS24();
         if (deltaTS24 > minDeltaTS24)
         {
             const Counter24 relativeTS24 = deltaTS24 - minDeltaTS24;

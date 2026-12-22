@@ -32,7 +32,6 @@
 #include "Counter.h"
 
 #include <atomic>
-#include <mutex>
 
 /**
     Time Synchronization Protocol
@@ -237,14 +236,12 @@ public:
     /// Sorted samples from smallest to largest
     Sample Samples[kSampleCount];
 
-    /// Set once there is a sample.  Zero is a valid sample value
-    bool HasSamples = false;
-
 
     /// Are there any samples?
+    /// Update() stores a value of 0 as 1, so 0 always means "no samples"
     inline bool IsValid() const
     {
-        return HasSamples;
+        return Samples[0].Value != 0;
     }
 
     /// Get smallest sample
@@ -253,18 +250,10 @@ public:
         return Samples[0].Value;
     }
 
-    /// Remove all samples
-    inline void Reset()
-    {
-        Samples[0] = Samples[1] = Samples[2] = Sample();
-        HasSamples = false;
-    }
-
-    /// Restart the window from one sample
-    inline void Reset(const Sample& sample)
+    /// Reset samples
+    inline void Reset(const Sample sample = Sample())
     {
         Samples[0] = Samples[1] = Samples[2] = sample;
-        HasSamples = true;
     }
 
     /// Update minimum with new value
@@ -278,7 +267,15 @@ public:
 //------------------------------------------------------------------------------
 // TimeSynchronizer
 
-/// All methods may be called from different threads
+/**
+    Applications allocate this object, but the shared library accesses it.
+    Adding, removing or reordering members breaks applications that were built
+    with an older header.
+
+    The caller must serialize OnPeerMinDeltaTS24(),
+    OnAuthenticatedDatagramTimestamp(), GetMinDeltaTS24() and Reset().
+    The other methods may be called from any thread.
+*/
 class TimeSynchronizer
 {
 public:
@@ -334,7 +331,7 @@ public:
     /// exactly 0 is reported as 1 (8 usec) to keep the two cases distinct
     inline Counter24 GetMinDeltaTS24() const
     {
-        return MinDeltaTS24.load();
+        return WindowedMinTS24Deltas.GetBest();
     }
 
     /// Is time synchronized?
@@ -400,9 +397,6 @@ public:
     }
 
 protected:
-    /// Protects the members that are not atomic, and serializes updates
-    std::mutex Lock;
-
     /// Synchronized?
     std::atomic<bool> Synchronized = ATOMIC_VAR_INIT(false);
 
@@ -411,9 +405,6 @@ protected:
 
     /// Calculated minimum OWD
     std::atomic<uint32_t> MinimumOneWayDelayUsec = ATOMIC_VAR_INIT(kDefaultOWDUsec); ///< in usec
-
-    /// Value for GetMinDeltaTS24()
-    std::atomic<uint32_t> MinDeltaTS24 = ATOMIC_VAR_INIT(0); ///< in Timestamp24 units
 
     /// Windowed minimum value for received packet timestamp deltas
     /// Keep track of the smallest (receipt - send) time delta seen so far
@@ -426,7 +417,9 @@ protected:
     bool GotPeerUpdate = false;
 
 
-    /// Recalculate MinimumOneWayDelayUsec and RemoteTimeDeltaUsec.
-    /// Lock must be held
+    /// Recalculate MinimumOneWayDelayUsec and RemoteTimeDeltaUsec
     void Recalculate();
 };
+
+static_assert(sizeof(void*) != 8 || sizeof(TimeSynchronizer) == 72,
+    "Size change breaks applications built with an older header");
